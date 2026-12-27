@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "mode": "plan",
+  "policy": "heft",
+  "seed": 1,
+  "devices": [
+    {"id": "cpu0", "kind": "cpu", "memory_bytes": 512, "available_us": 0}
+  ],
+  "tasks": [
+    {
+      "id": "big",
+      "arrival_us": 0,
+      "memory_bytes": 1024,
+      "eligible": ["cpu0"],
+      "est_duration_us": {"cpu0": 5},
+      "features": [1.0],
+      "parents": []
+    }
+  ],
+  "edges": []
+}

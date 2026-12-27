@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "mode": "simulate",
+  "policy": "linucb",
+  "seed": 99,
+  "params": {
+    "rls_alpha": 1.0,
+    "rls_lambda": 0.98,
+    "bandit_alpha": 1.0,
+    "bandit_beta": 0.25,
+    "reward_horizon_us": 500
+  },
+  "devices": [
+    {"id": "cpu0", "kind": "cpu", "memory_bytes": 4096, "available_us": 0},
+    {"id": "gpu0", "kind": "gpu", "memory_bytes": 8192, "available_us": 0},
+    {"id": "npu0", "kind": "npu", "memory_bytes": 2048, "available_us": 0}
+  ],
+  "tasks": [
+    {
+      "id": "prep",
+      "arrival_us": 0,
+      "memory_bytes": 512,
+      "eligible": ["cpu0"],
+      "est_duration_us": {"cpu0": 12},
+      "features": [0.5, 0.1],
+      "parents": []
+    },
+    {
+      "id": "embed",
+      "arrival_us": 0,
+      "memory_bytes": 3072,
+      "eligible": ["cpu0", "gpu0"],
+      "est_duration_us": {"cpu0": 40, "gpu0": 10},
+      "features": [0.8, 0.9],
+      "parents": ["prep"]
+    },
+    {
+      "id": "score",
+      "arrival_us": 5,
+      "memory_bytes": 1024,
+      "eligible": ["gpu0", "npu0"],
+      "est_duration_us": {"gpu0": 8, "npu0": 6},
+      "features": [0.3, 0.7],
+      "parents": ["embed"]
+    }
+  ],
+  "edges": [
+    {"parent": "prep", "child": "embed", "transfer_us": 4},
+    {"parent": "embed", "child": "score", "transfer_us": 2}
+  ],
+  "actual_durations": {
+    "embed": {"gpu0": 14}
+  }
+}
