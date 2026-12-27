@@ -262,3 +262,101 @@ fn heft_gap_insertion_fills_hole_before_trailing_task() {
     assert_eq!(filler.finish_us, 6);
     assert_eq!(s.makespan_us, 22);
 }
+
+#[test]
+fn replay_and_input_permutation_are_deterministic_across_policies() {
+    let wl = Workload {
+        devices: vec![
+            mk_dev("cpu0", DeviceKind::Cpu, 2048, 0),
+            mk_dev("gpu0", DeviceKind::Gpu, 2048, 3),
+            mk_dev("npu0", DeviceKind::Npu, 2048, 1),
+        ],
+        tasks: vec![
+            mk_task(
+                "a",
+                0,
+                256,
+                &[("cpu0", 9), ("gpu0", 4), ("npu0", 5)],
+                vec![1.0, 0.2],
+                &[],
+            ),
+            mk_task(
+                "b",
+                0,
+                256,
+                &[("cpu0", 7), ("gpu0", 6), ("npu0", 4)],
+                vec![0.4, 0.9],
+                &[],
+            ),
+            mk_task(
+                "c",
+                2,
+                256,
+                &[("cpu0", 12), ("gpu0", 5)],
+                vec![0.8, 0.3],
+                &["a"],
+            ),
+            mk_task(
+                "d",
+                3,
+                256,
+                &[("cpu0", 10), ("npu0", 3)],
+                vec![0.1, 0.8],
+                &["b"],
+            ),
+            mk_task(
+                "e",
+                5,
+                256,
+                &[("cpu0", 6), ("gpu0", 3), ("npu0", 5)],
+                vec![0.6, 0.6],
+                &["c", "d"],
+            ),
+        ],
+        edges: vec![
+            Edge {
+                parent: TaskId("a".into()),
+                child: TaskId("c".into()),
+                transfer_us: 4,
+            },
+            Edge {
+                parent: TaskId("b".into()),
+                child: TaskId("d".into()),
+                transfer_us: 3,
+            },
+            Edge {
+                parent: TaskId("c".into()),
+                child: TaskId("e".into()),
+                transfer_us: 2,
+            },
+            Edge {
+                parent: TaskId("d".into()),
+                child: TaskId("e".into()),
+                transfer_us: 5,
+            },
+        ],
+    };
+
+    let mut permuted = wl.clone();
+    permuted.devices.reverse();
+    permuted.tasks.reverse();
+    permuted.edges.reverse();
+    for t in &mut permuted.tasks {
+        t.eligible.reverse();
+        t.parents.reverse();
+    }
+
+    let params = PolicyParams::default();
+    for policy in [
+        PolicyKind::FifoEft,
+        PolicyKind::Heft,
+        PolicyKind::RlsHeft,
+        PolicyKind::LinUcb,
+    ] {
+        let r1 = simulate(&wl, policy, 123, &params, None, &[]).unwrap();
+        let r2 = simulate(&wl, policy, 123, &params, None, &[]).unwrap();
+        let rp = simulate(&permuted, policy, 123, &params, None, &[]).unwrap();
+        assert_eq!(r1, r2);
+        assert_eq!(r1, rp);
+    }
+}
