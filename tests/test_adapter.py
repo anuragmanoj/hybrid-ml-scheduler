@@ -108,6 +108,28 @@ class AdapterTest(unittest.TestCase):
                 os.chdir(prev_cwd)
                 os.environ["PATH"] = prev_path
 
+    def test_baseline_rejects_duplicates_and_u64_overflow(self) -> None:
+        sys.path.insert(0, str(ROOT / "benchmarks"))
+        import baseline  # noqa: E402
+
+        dup_dev = _sample_request("plan", "heft")
+        dup_dev["devices"].append(dict(dup_dev["devices"][0]))
+        with self.assertRaises(ValueError):
+            baseline.schedule_heft(dup_dev)
+
+        dup_task = _sample_request("plan", "heft")
+        dup_task["tasks"].append(dict(dup_task["tasks"][0]))
+        with self.assertRaises(ValueError):
+            baseline.schedule_heft(dup_task)
+
+        overflow_req = _sample_request("plan", "heft")
+        bad_assignments = [
+            {"task_id": "t1", "device_id": "gpu0", "start_us": (1 << 64), "finish_us": (1 << 64) + 4},
+            {"task_id": "t2", "device_id": "gpu0", "start_us": (1 << 64) + 4, "finish_us": (1 << 64) + 10},
+        ]
+        with self.assertRaises(ValueError):
+            baseline.verify_schedule(overflow_req, bad_assignments, (1 << 64) + 10)
+
 
 if __name__ == "__main__":
     unittest.main()

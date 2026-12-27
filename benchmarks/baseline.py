@@ -9,6 +9,23 @@ import sys
 from typing import Any
 
 RANK_SCALE = 1_000_000
+U64_MAX = (1 << 64) - 1
+
+
+def _check_u64(val: Any, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0 or val > U64_MAX:
+        raise ValueError(f"{label} must be an integer in [0, u64::MAX]")
+    return val
+
+
+def _index_unique(items: list[dict[str, Any]], label: str) -> dict[str, dict[str, Any]]:
+    indexed: dict[str, dict[str, Any]] = {}
+    for item in items:
+        item_id = item["id"]
+        if item_id in indexed:
+            raise ValueError(f"duplicate {label} id: {item_id}")
+        indexed[item_id] = item
+    return indexed
 
 
 def _mean_scaled(total: int, count: int) -> int:
@@ -59,8 +76,9 @@ def _insert_interval(intervals: list[tuple[int, int]], start: int, finish: int) 
 
 
 def verify_schedule(request: dict[str, Any], assignments: list[dict[str, Any]], makespan_us: int) -> None:
-    devices = {d["id"]: d for d in request["devices"]}
-    tasks = {t["id"]: t for t in request["tasks"]}
+    _check_u64(makespan_us, "makespan_us")
+    devices = _index_unique(request["devices"], "device")
+    tasks = _index_unique(request["tasks"], "task")
     if len(assignments) != len(tasks):
         raise RuntimeError("assignment count mismatch")
 
@@ -70,17 +88,23 @@ def verify_schedule(request: dict[str, Any], assignments: list[dict[str, Any]], 
     for a in assignments:
         tid = a["task_id"]
         did = a["device_id"]
-        start = a["start_us"]
-        finish = a["finish_us"]
+        start = _check_u64(a["start_us"], f"start_us({tid})")
+        finish = _check_u64(a["finish_us"], f"finish_us({tid})")
         if tid in by_task:
             raise RuntimeError(f"duplicate task assignment: {tid}")
         task = tasks[tid]
         dev = devices[did]
         if did not in task["eligible"] or dev["memory_bytes"] < task["memory_bytes"]:
             raise RuntimeError(f"ineligible or undersized device {did} for {tid}")
-        if start < task["arrival_us"] or start < dev["available_us"]:
+        arrival = _check_u64(task["arrival_us"], f"arrival_us({tid})")
+        available = _check_u64(dev["available_us"], f"available_us({did})")
+        dur = _check_u64(task["est_duration_us"][did], f"est_duration_us({tid},{did})")
+        if dur == 0:
+            raise RuntimeError(f"zero duration for {tid}")
+        if start < arrival or start < available:
             raise RuntimeError(f"start time violation for {tid}")
-        if finish != start + task["est_duration_us"][did]:
+        expected_finish = _check_u64(start + dur, f"expected_finish({tid})")
+        if finish != expected_finish:
             raise RuntimeError(f"duration mismatch for {tid}")
         by_task[tid] = a
         by_device.setdefault(did, []).append((start, finish, tid))
@@ -89,7 +113,8 @@ def verify_schedule(request: dict[str, Any], assignments: list[dict[str, Any]], 
 
     parents: dict[str, dict[str, int]] = {tid: {} for tid in tasks}
     for e in request["edges"]:
-        parents[e["child"]][e["parent"]] = e["transfer_us"]
+        xfer = _check_u64(e["transfer_us"], "transfer_us")
+        parents[e["child"]][e["parent"]] = xfer
     for tid, task in tasks.items():
         for pid in task["parents"]:
             parents[tid].setdefault(pid, 0)
@@ -99,7 +124,8 @@ def verify_schedule(request: dict[str, Any], assignments: list[dict[str, Any]], 
         for pid, xfer in pmap.items():
             p = by_task[pid]
             cost = xfer if p["device_id"] != c["device_id"] else 0
-            if c["start_us"] < p["finish_us"] + cost:
+            earliest = _check_u64(p["finish_us"] + cost, f"earliest({pid}->{child_id})")
+            if c["start_us"] < earliest:
                 raise RuntimeError(f"precedence violation {pid} -> {child_id}")
 
     for items in by_device.values():
@@ -119,8 +145,8 @@ def schedule_heft(request: dict[str, Any]) -> dict[str, Any]:
     if request.get("policy") != "heft":
         raise ValueError("baseline supports only policy 'heft'")
 
-    devices = {d["id"]: d for d in request["devices"]}
-    tasks = {t["id"]: t for t in request["tasks"]}
+    devices = _index_unique(request["devices"], "device")
+    tasks = _index_unique(request["tasks"], "task")
     parents: dict[str, dict[str, int]] = {tid: {} for tid in tasks}
     children: dict[str, dict[str, int]] = {tid: {} for tid in tasks}
 
