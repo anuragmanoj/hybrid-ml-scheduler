@@ -129,28 +129,76 @@ fn verifier_rejects_every_violation_class() {
     missing.assignments.pop();
     assert!(verify_schedule(&wl, &missing, Some(&expected), &Limits::default()).is_err());
 
-    // Wrong duration
+    // Wrong duration (isolated: finish_us = 4 still satisfies transfer 4 + 4 = 8 <= 9).
     let mut wrong_dur = ok.clone();
-    wrong_dur.assignments[0].finish_us = 6;
-    assert!(verify_schedule(&wl, &wrong_dur, Some(&expected), &Limits::default()).is_err());
+    wrong_dur.assignments[0].finish_us = 4;
+    let err = verify_schedule(&wl, &wrong_dur, Some(&expected), &Limits::default()).unwrap_err();
+    assert!(err.to_string().contains("does not match start"));
 
-    // Memory / eligibility violation
-    let mut bad_dev = ok.clone();
-    bad_dev.assignments[1].device_id = DeviceId("gpu0".into());
-    assert!(verify_schedule(&wl, &bad_dev, Some(&expected), &Limits::default()).is_err());
+    // Eligibility violation with sufficient memory.
+    let mut elig_wl = wl.clone();
+    elig_wl.devices[1].memory_bytes = 1024;
+    let mut bad_elig = ok.clone();
+    bad_elig.assignments[1].device_id = DeviceId("gpu0".into());
+    let err =
+        verify_schedule(&elig_wl, &bad_elig, Some(&expected), &Limits::default()).unwrap_err();
+    assert!(err.to_string().contains("ineligible or undersized"));
 
-    // Before arrival
+    // Memory violation on an otherwise eligible device.
+    let mut mem_wl = wl.clone();
+    mem_wl.tasks[1].eligible.push(DeviceId("gpu0".into()));
+    mem_wl.tasks[1]
+        .est_duration_us
+        .insert(DeviceId("gpu0".into()), 5);
+    let mut bad_mem = ok.clone();
+    bad_mem.assignments[1].device_id = DeviceId("gpu0".into());
+    let err = verify_schedule(&mem_wl, &bad_mem, Some(&expected), &Limits::default()).unwrap_err();
+    assert!(err.to_string().contains("ineligible or undersized"));
+
+    // Before arrival (duration 3 preserved).
     let mut early_arr = ok.clone();
     early_arr.assignments[0].start_us = 1;
     early_arr.assignments[0].finish_us = 4;
-    assert!(verify_schedule(&wl, &early_arr, Some(&expected), &Limits::default()).is_err());
+    let err = verify_schedule(&wl, &early_arr, Some(&expected), &Limits::default()).unwrap_err();
+    assert!(err.to_string().contains("before arrival"));
 
-    // Overlap on same device
-    let mut overlap = ok;
-    overlap.assignments[0].device_id = DeviceId("cpu0".into());
-    overlap.assignments[0].start_us = 5;
-    overlap.assignments[0].finish_us = 10;
-    assert!(verify_schedule(&wl, &overlap, Some(&expected), &Limits::default()).is_err());
+    // Overlap on same device using independent CPU tasks with exact expected durations.
+    let overlap_wl = Workload {
+        devices: vec![mk_dev("cpu0", DeviceKind::Cpu, 1024, 0)],
+        tasks: vec![
+            mk_task("x", 0, 128, &[("cpu0", 5)], vec![1.0], &[]),
+            mk_task("y", 0, 128, &[("cpu0", 5)], vec![1.0], &[]),
+        ],
+        edges: vec![],
+    };
+    let overlap_expected = BTreeMap::from([(TaskId("x".into()), 5), (TaskId("y".into()), 5)]);
+    let overlap = Schedule {
+        assignments: vec![
+            Assignment {
+                task_id: TaskId("x".into()),
+                device_id: DeviceId("cpu0".into()),
+                start_us: 0,
+                finish_us: 5,
+            },
+            Assignment {
+                task_id: TaskId("y".into()),
+                device_id: DeviceId("cpu0".into()),
+                start_us: 4,
+                finish_us: 9,
+            },
+        ],
+        makespan_us: 9,
+        policy: PolicyKind::FifoEft,
+        seed: 1,
+    };
+    let err = verify_schedule(
+        &overlap_wl,
+        &overlap,
+        Some(&overlap_expected),
+        &Limits::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("overlap"));
 }
 
 #[test]
@@ -212,10 +260,21 @@ fn exhaustive_tiny_dags_satisfy_all_policies() {
                 tasks,
                 edges,
             };
+            let limits = Limits::default();
             let s_fifo = schedule_fifo_eft(&wl, 7).unwrap();
             let s_heft = schedule_heft(&wl, 7).unwrap();
-            assert_eq!(s_fifo.assignments.len(), n);
-            assert_eq!(s_heft.assignments.len(), n);
+            let exp_for = |sched: &Schedule| -> BTreeMap<TaskId, u64> {
+                sched
+                    .assignments
+                    .iter()
+                    .map(|a| {
+                        let task = wl.tasks.iter().find(|t| t.id == a.task_id).unwrap();
+                        (a.task_id.clone(), task.est_duration_us[&a.device_id])
+                    })
+                    .collect()
+            };
+            verify_schedule(&wl, &s_fifo, Some(&exp_for(&s_fifo)), &limits).unwrap();
+            verify_schedule(&wl, &s_heft, Some(&exp_for(&s_heft)), &limits).unwrap();
 
             // Serial single-device bound holds when all tasks fit on cpu0.
             let serial_bound: u64 = wl
@@ -229,7 +288,8 @@ fn exhaustive_tiny_dags_satisfy_all_policies() {
 
             for policy in [PolicyKind::RlsHeft, PolicyKind::LinUcb] {
                 let res = simulate(&wl, policy, 7, &params, None, &[]).unwrap();
-                assert_eq!(res.schedule.assignments.len(), n);
+                verify_schedule(&wl, &res.schedule, Some(&exp_for(&res.schedule)), &limits)
+                    .unwrap();
                 assert_eq!(res.observations.len(), n);
             }
         }
