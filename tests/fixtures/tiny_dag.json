@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "mode": "plan",
+  "policy": "heft",
+  "seed": 42,
+  "devices": [
+    {"id": "cpu0", "kind": "cpu", "memory_bytes": 1024, "available_us": 0},
+    {"id": "gpu0", "kind": "gpu", "memory_bytes": 2048, "available_us": 0}
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "arrival_us": 0,
+      "memory_bytes": 512,
+      "eligible": ["cpu0", "gpu0"],
+      "est_duration_us": {"cpu0": 10, "gpu0": 4},
+      "features": [1.0, 0.0],
+      "parents": []
+    },
+    {
+      "id": "t2",
+      "arrival_us": 0,
+      "memory_bytes": 1536,
+      "eligible": ["gpu0"],
+      "est_duration_us": {"gpu0": 6},
+      "features": [0.0, 1.0],
+      "parents": ["t1"]
+    }
+  ],
+  "edges": [
+    {"parent": "t1", "child": "t2", "transfer_us": 3}
+  ]
+}
