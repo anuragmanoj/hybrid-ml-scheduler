@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
+use hybrid_ml_scheduler::bandit::LinUcbArm;
 use hybrid_ml_scheduler::calendar::DeviceCalendar;
 use hybrid_ml_scheduler::domain::{
     Assignment, Device, DeviceId, DeviceKind, Edge, Limits, PolicyKind, PolicyParams, Schedule,
     Task, TaskId, Workload,
 };
+use hybrid_ml_scheduler::predict::RlsModel;
 use hybrid_ml_scheduler::scheduler::{schedule_fifo_eft, schedule_heft};
 use hybrid_ml_scheduler::sim::simulate;
 use hybrid_ml_scheduler::validate::{validate_workload, verify_schedule};
@@ -358,5 +360,41 @@ fn replay_and_input_permutation_are_deterministic_across_policies() {
         let rp = simulate(&permuted, policy, 123, &params, None, &[]).unwrap();
         assert_eq!(r1, r2);
         assert_eq!(r1, rp);
+    }
+}
+
+#[test]
+fn rls_and_linucb_remain_stable_under_collinear_and_extreme_sequences() {
+    let mut rls = RlsModel::new(3, 0.5, 0.85).unwrap();
+    for step in 0..50u64 {
+        let x = [1.0, 2.0, 3.0];
+        let y = 100 + (step % 7) * 3;
+        let _ = rls.update(&x, y).unwrap();
+        assert!(rls.theta().iter().all(|v| v.is_finite()));
+        for i in 0..3 {
+            assert!(rls.cov()[i * 3 + i] >= 0.0);
+            for j in 0..3 {
+                assert!((rls.cov()[i * 3 + j] - rls.cov()[j * 3 + i]).abs() <= 1e-12);
+            }
+        }
+    }
+    // Huge observation must never panic or yield non-finite prediction.
+    let _ = rls.update(&[1.0, 0.0, 0.0], u64::MAX).unwrap();
+    let pred = rls.predict(&[1.0, 2.0, 3.0], 42).unwrap();
+    assert!(pred >= 1);
+
+    // Repeated identical updates in LinUCB preserve symmetry and positive diagonals.
+    let mut arm = LinUcbArm::new(4, 1.0, 0.5).unwrap();
+    let ctx = [0.5, 0.5, 0.25, 0.1];
+    for step in 0..80u64 {
+        let reward = -((step % 10) as f64) / 10.0;
+        let _ = arm.update(&ctx, reward).unwrap();
+        assert!(arm.score(&ctx).unwrap().is_finite());
+        for i in 0..4 {
+            assert!(arm.a_inv()[i * 4 + i] > 0.0);
+            for j in 0..4 {
+                assert!((arm.a_inv()[i * 4 + j] - arm.a_inv()[j * 4 + i]).abs() <= 1e-12);
+            }
+        }
     }
 }
