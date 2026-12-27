@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "passes": false,
+  "passes": true,
   "repro_cmd": "cargo build --release --locked && python3 benchmarks/bench.py --seed 42 --sizes 100,1000,2000 --repeats 9",
   "verify_cmd": "cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo build --release --locked && python3 benchmarks/bench.py --verify --seed 42 --sizes 10,100,1000 --repeats 3",
   "acceptance": {

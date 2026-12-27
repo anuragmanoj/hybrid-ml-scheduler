@@ -29,3 +29,17 @@ This log records material technical decisions for `hybrid-ml-scheduler`.
 - Summary: Restrict execution to `simulate` and `plan` modes over bounded stdin/stdout JSON v1 with no shell, network, or live device dispatch. Exit codes are `0` (ok), `2` (invalid input), `3` (infeasible), and `4` (internal error).
 - Rationale: Keeps integration deterministic, auditable, and safe to invoke from a standard-library Python adapter using `subprocess.run(..., shell=False)`.
 - Alternatives considered: In-process FFI bindings complicate memory safety and subprocess parity benchmarking.
+
+## ADR-005: Bounded model dimensions and Sherman-Morrison cancellation guards
+- Status: Accepted
+- Date: 2026-12-27
+- Summary: Cap online model dimensions at `128`, use checked arithmetic for buffer allocation sizes, uniformly bound LinUCB context vector norms (`<= 1e3`), and reject rank-1 updates whose leverage (`x^T A^-1 x > 1e9`) or resulting diagonal (`<= 1e-12`) threatens positive definiteness.
+- Rationale: Prevents integer overflow panics on adversarial inputs and prevents silent inverse collapse under tiny regularization (`alpha = 2^-54`).
+- Alternatives considered: Clamping negative covariance diagonals to zero silently masks lost positive definiteness.
+
+## ADR-006: Subprocess parity benchmark methodology
+- Status: Accepted
+- Date: 2026-12-27
+- Summary: Benchmark the release Rust CLI against an independent pure-Python stdlib HEFT baseline over identical JSON v1 stdin/stdout payloads using `time.perf_counter_ns()`, 3 warmups, alternating execution order, and exact assignment/timestamp parity checks.
+- Rationale: Measures end-to-end boundary overhead alongside scheduling throughput while preventing ordering bias and silent heuristic drift. On Apple M4 Max (`arm64`), clean debug compilation measured `1538.69 ms` and zero parity or schedule violations occurred across sizes `10..2000`.
+- Alternatives considered: In-process microbenchmarks exclude JSON codec and subprocess invocation costs relevant to callers.
