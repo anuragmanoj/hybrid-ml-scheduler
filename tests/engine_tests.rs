@@ -4,7 +4,9 @@ use hybrid_ml_scheduler::calendar::DeviceCalendar;
 use hybrid_ml_scheduler::domain::{
     Device, DeviceId, DeviceKind, Edge, Limits, PolicyKind, PolicyParams, Task, TaskId, Workload,
 };
-use hybrid_ml_scheduler::graph::{topological_order, upward_ranks, RANK_SCALE};
+use hybrid_ml_scheduler::graph::{
+    mean_transfer_scaled, topological_order, upward_ranks, RANK_SCALE,
+};
 use hybrid_ml_scheduler::scheduler::{schedule_fifo_eft, schedule_heft, schedule_static};
 use hybrid_ml_scheduler::validate::validate_workload;
 
@@ -123,4 +125,17 @@ fn heft_schedules_critical_branch_first_and_static_rejects_online() {
     assert_eq!(s.assignments[0].task_id, TaskId("crit_b".into()));
     assert_eq!(s.makespan_us, 17);
     assert!(schedule_static(&wl, PolicyKind::LinUcb, 1, &PolicyParams::default()).is_err());
+}
+
+#[test]
+fn mean_transfer_rejects_empty_and_unsorted_slices() {
+    let a = DeviceId("a".into());
+    let b = DeviceId("b".into());
+    assert!(mean_transfer_scaled(0, &[], std::slice::from_ref(&a)).is_err());
+    assert!(mean_transfer_scaled(0, std::slice::from_ref(&a), &[]).is_err());
+    assert!(mean_transfer_scaled(10, &[b.clone(), a.clone()], &[a.clone(), b.clone()]).is_err());
+    assert_eq!(
+        mean_transfer_scaled(10, &[a.clone(), b.clone()], &[a, b]).unwrap(),
+        5 * RANK_SCALE
+    );
 }

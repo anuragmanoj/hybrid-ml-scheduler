@@ -46,12 +46,31 @@ fn count_common(left: &[DeviceId], right: &[DeviceId]) -> u128 {
     common
 }
 
+/// Validates that a device ID slice is non-empty and strictly sorted (no duplicates).
+fn validate_sorted_unique(devices: &[DeviceId], label: &str) -> Result<(), SchedulerError> {
+    if devices.is_empty() {
+        return Err(SchedulerError::InvalidInput(format!(
+            "{label} feasible device set must not be empty"
+        )));
+    }
+    for pair in devices.windows(2) {
+        if pair[0] >= pair[1] {
+            return Err(SchedulerError::InvalidInput(format!(
+                "{label} feasible device set must be strictly sorted and unique"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Computes average transfer cost across eligible device pairs (`0` on same device).
 pub fn mean_transfer_scaled(
     transfer_us: u64,
     parent_feasible: &[DeviceId],
     child_feasible: &[DeviceId],
 ) -> Result<u128, SchedulerError> {
+    validate_sorted_unique(parent_feasible, "parent")?;
+    validate_sorted_unique(child_feasible, "child")?;
     if transfer_us == 0 {
         return Ok(0);
     }
