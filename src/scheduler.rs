@@ -5,9 +5,13 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::calendar::DeviceCalendar;
 use crate::domain::{
-    Assignment, DeviceId, Limits, PolicyKind, Schedule, SchedulerError, TaskId, Workload,
+    Assignment, DeviceId, Limits, PolicyKind, PolicyParams, Schedule, SchedulerError, TaskId,
+    Workload,
 };
-use crate::validate::{validate_workload, verify_schedule, ValidatedWorkload};
+use crate::graph::upward_ranks;
+use crate::validate::{
+    validate_policy_params, validate_workload, verify_schedule, ValidatedWorkload,
+};
 
 /// Computes the earliest time task `task_id` can begin on `device_id` given scheduled parents.
 pub(crate) fn earliest_ready_us(
@@ -170,4 +174,74 @@ pub fn schedule_fifo_eft(workload: &Workload, seed: u64) -> Result<Schedule, Sch
         seed,
         &limits,
     )
+}
+
+/// Schedules a workload using HEFT with exact fixed-point upward ranks and gap insertion.
+pub fn schedule_heft(workload: &Workload, seed: u64) -> Result<Schedule, SchedulerError> {
+    let limits = Limits::default();
+    let validated = validate_workload(workload, &limits)?;
+    let ranks = upward_ranks(&validated, None)?;
+    let mut calendars = init_calendars(&validated);
+    let mut remaining_deps: BTreeMap<TaskId, usize> = validated
+        .parents()
+        .iter()
+        .map(|(id, ps)| (id.clone(), ps.len()))
+        .collect();
+    let mut ready: BinaryHeap<(u128, Reverse<TaskId>)> = BinaryHeap::new();
+    for (task_id, &deg) in &remaining_deps {
+        if deg == 0 {
+            ready.push((ranks[task_id], Reverse(task_id.clone())));
+        }
+    }
+
+    let mut scheduled = BTreeMap::new();
+    let mut expected = BTreeMap::new();
+    while let Some((_, Reverse(task_id))) = ready.pop() {
+        let asgn = select_best_eft(&validated, &calendars, &scheduled, &task_id, None)?;
+        calendars
+            .get_mut(&asgn.device_id)
+            .expect("device calendar exists")
+            .insert(asgn.start_us, asgn.finish_us, task_id.clone())?;
+        expected.insert(
+            task_id.clone(),
+            validated.tasks()[&task_id].est_duration_us[&asgn.device_id],
+        );
+        scheduled.insert(task_id.clone(), asgn);
+
+        for child_id in validated.children()[&task_id].keys() {
+            let deg = remaining_deps
+                .get_mut(child_id)
+                .expect("child in remaining_deps");
+            *deg -= 1;
+            if *deg == 0 {
+                ready.push((ranks[child_id], Reverse(child_id.clone())));
+            }
+        }
+    }
+
+    finalize_schedule(
+        workload,
+        scheduled,
+        Some(&expected),
+        PolicyKind::Heft,
+        seed,
+        &limits,
+    )
+}
+
+/// Dispatches a static planning policy after validating parameters and workload.
+pub fn schedule_static(
+    workload: &Workload,
+    policy: PolicyKind,
+    seed: u64,
+    params: &PolicyParams,
+) -> Result<Schedule, SchedulerError> {
+    validate_policy_params(params)?;
+    match policy {
+        PolicyKind::FifoEft => schedule_fifo_eft(workload, seed),
+        PolicyKind::Heft => schedule_heft(workload, seed),
+        PolicyKind::RlsHeft | PolicyKind::LinUcb => Err(SchedulerError::InvalidInput(format!(
+            "policy '{policy}' requires event simulation"
+        ))),
+    }
 }
