@@ -14,15 +14,41 @@ pub type AdjacencyMap = BTreeMap<TaskId, BTreeMap<TaskId, u64>>;
 /// Canonicalized dependency maps produced after validating a workload.
 #[derive(Clone, Debug)]
 pub struct ValidatedWorkload {
-    pub devices: BTreeMap<DeviceId, Device>,
-    pub tasks: BTreeMap<TaskId, Task>,
+    devices: BTreeMap<DeviceId, Device>,
+    tasks: BTreeMap<TaskId, Task>,
     /// Map `child -> { parent -> transfer_us }`.
-    pub parents: AdjacencyMap,
+    parents: AdjacencyMap,
     /// Map `parent -> { child -> transfer_us }`.
-    pub children: AdjacencyMap,
+    children: AdjacencyMap,
     /// Map `task_id -> sorted feasible eligible device IDs`.
-    pub feasible: BTreeMap<TaskId, Vec<DeviceId>>,
-    pub feature_dim: usize,
+    feasible: BTreeMap<TaskId, Vec<DeviceId>>,
+    feature_dim: usize,
+}
+
+impl ValidatedWorkload {
+    pub fn devices(&self) -> &BTreeMap<DeviceId, Device> {
+        &self.devices
+    }
+
+    pub fn tasks(&self) -> &BTreeMap<TaskId, Task> {
+        &self.tasks
+    }
+
+    pub fn parents(&self) -> &AdjacencyMap {
+        &self.parents
+    }
+
+    pub fn children(&self) -> &AdjacencyMap {
+        &self.children
+    }
+
+    pub fn feasible(&self) -> &BTreeMap<TaskId, Vec<DeviceId>> {
+        &self.feasible
+    }
+
+    pub fn feature_dim(&self) -> usize {
+        self.feature_dim
+    }
 }
 
 /// Validates an identifier string against length and control-character rules.
@@ -40,7 +66,7 @@ pub fn validate_id(label: &str, raw: &str, limits: &Limits) -> Result<(), Schedu
     }
     if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(SchedulerError::InvalidInput(format!(
-            "{label} '{raw}' contains whitespace or control characters"
+            "{label} {raw:?} contains whitespace or control characters"
         )));
     }
     Ok(())

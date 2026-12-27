@@ -77,10 +77,10 @@ fn validates_basic_workload_and_rejects_bad_params() {
     let wl = basic_workload();
     let v = validate_workload(&wl, &Limits::default()).unwrap();
     assert_eq!(
-        v.feasible[&TaskId("t2".into())],
+        v.feasible()[&TaskId("t2".into())],
         vec![DeviceId("gpu0".into())]
     );
-    assert_eq!(v.parents[&TaskId("t2".into())][&TaskId("t1".into())], 3);
+    assert_eq!(v.parents()[&TaskId("t2".into())][&TaskId("t1".into())], 3);
 
     let bad_lambda = PolicyParams {
         rls_lambda: 1.1,
