@@ -27,7 +27,7 @@ def _validate_binary(binary: str | os.PathLike[str]) -> str:
         raise FileNotFoundError(f"scheduler binary not found: {path}")
     if not os.access(path, os.X_OK):
         raise PermissionError(f"scheduler binary is not executable: {path}")
-    return str(path)
+    return str(path.resolve(strict=True))
 
 
 def run_scheduler(

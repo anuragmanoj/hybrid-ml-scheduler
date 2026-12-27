@@ -7,7 +7,7 @@ use hybrid_ml_scheduler::sim::{simulate, SimResult};
 use hybrid_ml_scheduler::wire::{decode_request, encode_error_response, encode_success_response};
 
 fn run() -> Result<String, SchedulerError> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "--version" {
         return Ok(format!(
             "{{\"version\":1,\"crate\":\"hybrid-ml-scheduler\",\"pkg_version\":\"{}\"}}",
@@ -74,16 +74,29 @@ fn run() -> Result<String, SchedulerError> {
     encode_success_response(req.mode, &req.workload, &result)
 }
 
+fn write_stdout_line(line: &str) -> io::Result<()> {
+    let stdout = io::stdout();
+    let mut handle = stdout.lock();
+    writeln!(handle, "{line}")?;
+    handle.flush()
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(json) => {
-            let _ = writeln!(io::stdout(), "{json}");
-            ExitCode::SUCCESS
+            if write_stdout_line(&json).is_err() {
+                ExitCode::from(4)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(err) => {
             let code = err.exit_code() as u8;
-            let _ = writeln!(io::stdout(), "{}", encode_error_response(&err));
-            ExitCode::from(code)
+            if write_stdout_line(&encode_error_response(&err)).is_err() {
+                ExitCode::from(4)
+            } else {
+                ExitCode::from(code)
+            }
         }
     }
 }

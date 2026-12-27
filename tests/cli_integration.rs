@@ -67,4 +67,29 @@ fn cli_rejects_unknown_fields_duplicates_bad_args_and_plan_actuals() {
 
     assert_eq!(run_cli("", &["--bad-flag"]).0, 2);
     assert_eq!(run_cli("", &["--version"]).0, 0);
+
+    // Reject '+' sign in \uXXXX escape sequences.
+    assert!(parse_json(r#""\u+041""#).is_err());
+    assert_eq!(
+        parse_json(r#""\u0041""#).unwrap(),
+        JsonValue::String("A".into())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_rejects_non_utf8_arg_without_panicking() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let bin = env!("CARGO_BIN_EXE_hybrid-ml-scheduler");
+    let bad_arg = OsString::from_vec(vec![0x66, 0x6f, 0x80]);
+    let status = Command::new(bin)
+        .arg(bad_arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .status()
+        .expect("run scheduler with non-utf8 arg");
+    assert_eq!(status.code(), Some(2));
 }

@@ -133,8 +133,11 @@ impl<'a> Parser<'a> {
         if self.pos + 4 > self.bytes.len() {
             return Err(self.err("truncated unicode escape"));
         }
-        let s = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])
-            .map_err(|_| self.err("invalid unicode escape"))?;
+        let raw = &self.bytes[self.pos..self.pos + 4];
+        if !raw.iter().all(u8::is_ascii_hexdigit) {
+            return Err(self.err("invalid hex escape"));
+        }
+        let s = std::str::from_utf8(raw).map_err(|_| self.err("invalid unicode escape"))?;
         self.pos += 4;
         u16::from_str_radix(s, 16).map_err(|_| self.err("invalid hex escape"))
     }

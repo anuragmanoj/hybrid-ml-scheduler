@@ -87,6 +87,27 @@ class AdapterTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             run_scheduler("not-a-dict", self.binary)  # type: ignore[arg-type]
 
+    def test_relative_binary_resolves_without_path_lookup(self) -> None:
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            decoy_dir = Path(tmp) / "bin"
+            decoy_dir.mkdir()
+            decoy = decoy_dir / "hybrid-ml-scheduler"
+            decoy.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+            decoy.chmod(0o755)
+            prev_cwd = os.getcwd()
+            prev_path = os.environ.get("PATH", "")
+            try:
+                os.chdir(self.binary.parent)
+                os.environ["PATH"] = f"{decoy_dir}:{prev_path}"
+                res = run_scheduler(_sample_request("plan", "heft"), Path("./hybrid-ml-scheduler"))
+                self.assertEqual(res["status"], "ok")
+            finally:
+                os.chdir(prev_cwd)
+                os.environ["PATH"] = prev_path
+
 
 if __name__ == "__main__":
     unittest.main()
