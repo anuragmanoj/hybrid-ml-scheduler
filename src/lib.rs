@@ -4,4 +4,5 @@
 //! validation, checked arithmetic, and independent schedule verification.
 
 pub mod domain;
+pub mod graph;
 pub mod validate;
