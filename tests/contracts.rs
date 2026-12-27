@@ -2,9 +2,11 @@ use std::collections::BTreeMap;
 
 use hybrid_ml_scheduler::calendar::DeviceCalendar;
 use hybrid_ml_scheduler::domain::{
-    Assignment, Device, DeviceId, DeviceKind, Edge, Limits, PolicyKind, Schedule, Task, TaskId,
-    Workload,
+    Assignment, Device, DeviceId, DeviceKind, Edge, Limits, PolicyKind, PolicyParams, Schedule,
+    Task, TaskId, Workload,
 };
+use hybrid_ml_scheduler::scheduler::{schedule_fifo_eft, schedule_heft};
+use hybrid_ml_scheduler::sim::simulate;
 use hybrid_ml_scheduler::validate::{validate_workload, verify_schedule};
 
 fn mk_dev(id: &str, kind: DeviceKind, mem: u64, avail: u64) -> Device {
@@ -158,4 +160,105 @@ fn calendar_handles_multiple_gaps_and_overflow() {
     assert_eq!(cal.earliest_slot(0, 11).unwrap(), 30);
     assert_eq!(cal.earliest_slot(12, 10).unwrap(), 15);
     assert!(cal.earliest_slot(u64::MAX - 2, 5).is_err());
+}
+
+#[test]
+fn exhaustive_tiny_dags_satisfy_all_policies() {
+    let params = PolicyParams::default();
+    let devices = vec![
+        mk_dev("cpu0", DeviceKind::Cpu, 1024, 0),
+        mk_dev("gpu0", DeviceKind::Gpu, 2048, 2),
+        mk_dev("npu0", DeviceKind::Npu, 512, 0),
+    ];
+
+    for n in 1..=4usize {
+        let pairs: Vec<(usize, usize)> = (0..n)
+            .flat_map(|i| ((i + 1)..n).map(move |j| (i, j)))
+            .collect();
+        let masks = 1usize << pairs.len();
+        for mask in 0..masks {
+            let mut tasks = Vec::with_capacity(n);
+            for i in 0..n {
+                let durs: Vec<(&str, u64)> = match i % 3 {
+                    0 => vec![("cpu0", 5 + i as u64), ("gpu0", 2 + i as u64)],
+                    1 => vec![("cpu0", 8), ("gpu0", 3), ("npu0", 4)],
+                    _ => vec![("cpu0", 6), ("npu0", 3)],
+                };
+                let mem = if i == 2 { 256 } else { 512 };
+                let arr = (i as u64) * 2;
+                tasks.push(mk_task(
+                    &format!("t{i}"),
+                    arr,
+                    mem,
+                    &durs,
+                    vec![(i + 1) as f64, (mask % 5) as f64],
+                    &[],
+                ));
+            }
+            let mut edges = Vec::new();
+            for (bit, &(u, v)) in pairs.iter().enumerate() {
+                if (mask & (1 << bit)) != 0 {
+                    edges.push(Edge {
+                        parent: TaskId(format!("t{u}")),
+                        child: TaskId(format!("t{v}")),
+                        transfer_us: ((u + v + 1) as u64) * 2,
+                    });
+                }
+            }
+            let wl = Workload {
+                devices: devices.clone(),
+                tasks,
+                edges,
+            };
+            let s_fifo = schedule_fifo_eft(&wl, 7).unwrap();
+            let s_heft = schedule_heft(&wl, 7).unwrap();
+            assert_eq!(s_fifo.assignments.len(), n);
+            assert_eq!(s_heft.assignments.len(), n);
+
+            // Serial single-device bound holds when all tasks fit on cpu0.
+            let serial_bound: u64 = wl
+                .tasks
+                .iter()
+                .map(|t| t.est_duration_us[&DeviceId("cpu0".into())])
+                .sum::<u64>()
+                + wl.tasks.iter().map(|t| t.arrival_us).max().unwrap_or(0)
+                + wl.edges.iter().map(|e| e.transfer_us).sum::<u64>();
+            assert!(s_heft.makespan_us <= serial_bound);
+
+            for policy in [PolicyKind::RlsHeft, PolicyKind::LinUcb] {
+                let res = simulate(&wl, policy, 7, &params, None, &[]).unwrap();
+                assert_eq!(res.schedule.assignments.len(), n);
+                assert_eq!(res.observations.len(), n);
+            }
+        }
+    }
+}
+
+#[test]
+fn heft_gap_insertion_fills_hole_before_trailing_task() {
+    let wl = Workload {
+        devices: vec![
+            mk_dev("cpu0", DeviceKind::Cpu, 1024, 0),
+            mk_dev("gpu0", DeviceKind::Gpu, 1024, 0),
+        ],
+        tasks: vec![
+            mk_task("prep", 0, 100, &[("cpu0", 10)], vec![1.0], &[]),
+            mk_task("late_gpu", 0, 100, &[("gpu0", 10)], vec![1.0], &["prep"]),
+            mk_task("filler", 0, 100, &[("gpu0", 6)], vec![1.0], &[]),
+        ],
+        edges: vec![Edge {
+            parent: TaskId("prep".into()),
+            child: TaskId("late_gpu".into()),
+            transfer_us: 2,
+        }],
+    };
+    let s = schedule_heft(&wl, 1).unwrap();
+    let filler = s
+        .assignments
+        .iter()
+        .find(|a| a.task_id == TaskId("filler".into()))
+        .unwrap();
+    assert_eq!(filler.start_us, 0);
+    assert_eq!(filler.finish_us, 6);
+    assert_eq!(s.makespan_us, 22);
 }
