@@ -6,5 +6,6 @@
 pub mod calendar;
 pub mod domain;
 pub mod graph;
+pub mod predict;
 pub mod scheduler;
 pub mod validate;
