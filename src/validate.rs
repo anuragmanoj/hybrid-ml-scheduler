@@ -1,10 +1,11 @@
 //! Input limits, structural validation, DAG feasibility, and schedule verification.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::domain::{
-    Device, DeviceId, Edge, Limits, Observation, PolicyParams, SchedulerError, Task, TaskId,
-    Workload,
+    Assignment, Device, DeviceId, Edge, Limits, Observation, PolicyParams, Schedule,
+    SchedulerError, Task, TaskId, Workload,
 };
 
 /// Directed task adjacency map storing edge transfer latencies in microseconds.
@@ -327,6 +328,250 @@ pub fn validate_observations(
                 obs.task_id
             )));
         }
+    }
+    Ok(())
+}
+
+/// Checks acyclicity with deterministic Kahn topological sorting.
+pub fn validate_dag(
+    tasks: &BTreeMap<TaskId, Task>,
+    parents: &AdjacencyMap,
+    children: &AdjacencyMap,
+) -> Result<Vec<TaskId>, SchedulerError> {
+    let mut indegree: BTreeMap<TaskId, usize> = parents
+        .iter()
+        .map(|(id, ps)| (id.clone(), ps.len()))
+        .collect();
+    let mut ready: BinaryHeap<Reverse<TaskId>> = indegree
+        .iter()
+        .filter(|(_, &deg)| deg == 0)
+        .map(|(id, _)| Reverse(id.clone()))
+        .collect();
+    let mut order = Vec::with_capacity(tasks.len());
+
+    while let Some(Reverse(node)) = ready.pop() {
+        order.push(node.clone());
+        if let Some(nexts) = children.get(&node) {
+            for child in nexts.keys() {
+                let deg = indegree.get_mut(child).expect("child exists in indegree");
+                *deg -= 1;
+                if *deg == 0 {
+                    ready.push(Reverse(child.clone()));
+                }
+            }
+        }
+    }
+
+    if order.len() != tasks.len() {
+        return Err(SchedulerError::InvalidInput(
+            "task dependency graph contains a cycle".to_string(),
+        ));
+    }
+    Ok(order)
+}
+
+/// Computes sorted feasible eligible devices per task and rejects infeasible tasks.
+pub fn validate_feasibility(
+    tasks: &BTreeMap<TaskId, Task>,
+    devices: &BTreeMap<DeviceId, Device>,
+) -> Result<BTreeMap<TaskId, Vec<DeviceId>>, SchedulerError> {
+    let mut feasible = BTreeMap::new();
+    for (task_id, task) in tasks {
+        if task.eligible.is_empty() {
+            return Err(SchedulerError::Infeasible(format!(
+                "task '{task_id}' has no eligible devices"
+            )));
+        }
+        let mut eligible_ok = Vec::new();
+        let mut overflow_count = 0usize;
+        for dev_id in &task.eligible {
+            let dev = devices.get(dev_id).expect("validated device exists");
+            if dev.memory_bytes >= task.memory_bytes {
+                let dur = task.est_duration_us[dev_id];
+                if dev
+                    .available_us
+                    .max(task.arrival_us)
+                    .checked_add(dur)
+                    .is_none()
+                {
+                    overflow_count += 1;
+                } else {
+                    eligible_ok.push(dev_id.clone());
+                }
+            }
+        }
+        if eligible_ok.is_empty() {
+            if overflow_count > 0 {
+                return Err(SchedulerError::InvalidInput(format!(
+                    "task '{task_id}' overflows u64 timestamp bounds on all feasible devices"
+                )));
+            }
+            return Err(SchedulerError::Infeasible(format!(
+                "task '{task_id}' requires {} bytes, exceeding every eligible device",
+                task.memory_bytes
+            )));
+        }
+        eligible_ok.sort();
+        feasible.insert(task_id.clone(), eligible_ok);
+    }
+    Ok(feasible)
+}
+
+/// Runs full workload validation: limits, records, edges, DAG acyclicity, and feasibility.
+pub fn validate_workload(
+    workload: &Workload,
+    limits: &Limits,
+) -> Result<ValidatedWorkload, SchedulerError> {
+    let devices = validate_devices(&workload.devices, limits)?;
+    let (tasks, feature_dim) = validate_tasks(&workload.tasks, &devices, limits)?;
+    let (parents, children) = validate_edges(&tasks, &workload.edges, limits)?;
+    let _order = validate_dag(&tasks, &parents, &children)?;
+    let feasible = validate_feasibility(&tasks, &devices)?;
+    Ok(ValidatedWorkload {
+        devices,
+        tasks,
+        parents,
+        children,
+        feasible,
+        feature_dim,
+    })
+}
+
+/// Checks if a schedule satisfies assignment, eligibility, memory, precedence, and overlap rules.
+pub fn verify_schedule(
+    workload: &Workload,
+    schedule: &Schedule,
+    expected_durations: Option<&BTreeMap<TaskId, u64>>,
+    limits: &Limits,
+) -> Result<(), SchedulerError> {
+    let validated = validate_workload(workload, limits)?;
+    if schedule.assignments.len() != validated.tasks.len() {
+        return Err(SchedulerError::Internal(format!(
+            "schedule assigned {} tasks, expected {}",
+            schedule.assignments.len(),
+            validated.tasks.len()
+        )));
+    }
+    let mut by_task: BTreeMap<&TaskId, &Assignment> = BTreeMap::new();
+    let mut by_device: BTreeMap<&DeviceId, Vec<&Assignment>> = BTreeMap::new();
+    let mut max_finish = 0u64;
+
+    for asgn in &schedule.assignments {
+        let task = validated.tasks.get(&asgn.task_id).ok_or_else(|| {
+            SchedulerError::Internal(format!(
+                "schedule references unknown task '{}'",
+                asgn.task_id
+            ))
+        })?;
+        let dev = validated.devices.get(&asgn.device_id).ok_or_else(|| {
+            SchedulerError::Internal(format!(
+                "schedule references unknown device '{}'",
+                asgn.device_id
+            ))
+        })?;
+        if by_task.insert(&asgn.task_id, asgn).is_some() {
+            return Err(SchedulerError::Internal(format!(
+                "task '{}' assigned more than once",
+                asgn.task_id
+            )));
+        }
+        if !validated.feasible[&asgn.task_id].contains(&asgn.device_id) {
+            return Err(SchedulerError::Internal(format!(
+                "task '{}' assigned to ineligible or undersized device '{}'",
+                asgn.task_id, asgn.device_id
+            )));
+        }
+        if asgn.finish_us <= asgn.start_us {
+            return Err(SchedulerError::Internal(format!(
+                "task '{}' has non-positive duration interval [{}, {})",
+                asgn.task_id, asgn.start_us, asgn.finish_us
+            )));
+        }
+        if asgn.start_us < task.arrival_us {
+            return Err(SchedulerError::Internal(format!(
+                "task '{}' starts at {} before arrival {}",
+                asgn.task_id, asgn.start_us, task.arrival_us
+            )));
+        }
+        if asgn.start_us < dev.available_us {
+            return Err(SchedulerError::Internal(format!(
+                "task '{}' starts at {} before device '{}' availability {}",
+                asgn.task_id, asgn.start_us, dev.id, dev.available_us
+            )));
+        }
+        if let Some(durs) = expected_durations {
+            let expected = durs.get(&asgn.task_id).copied().ok_or_else(|| {
+                SchedulerError::Internal(format!(
+                    "missing expected duration for task '{}'",
+                    asgn.task_id
+                ))
+            })?;
+            let expected_finish = asgn.start_us.checked_add(expected).ok_or_else(|| {
+                SchedulerError::Internal(format!(
+                    "finish time overflow verifying task '{}'",
+                    asgn.task_id
+                ))
+            })?;
+            if asgn.finish_us != expected_finish {
+                return Err(SchedulerError::Internal(format!(
+                    "task '{}' finish {} does not match start {} + duration {}",
+                    asgn.task_id, asgn.finish_us, asgn.start_us, expected
+                )));
+            }
+        }
+        if asgn.finish_us > max_finish {
+            max_finish = asgn.finish_us;
+        }
+        by_device.entry(&asgn.device_id).or_default().push(asgn);
+    }
+
+    for (child_id, parent_map) in &validated.parents {
+        let child = by_task[child_id];
+        for (parent_id, &transfer_us) in parent_map {
+            let parent = by_task[parent_id];
+            let xfer = if parent.device_id != child.device_id {
+                transfer_us
+            } else {
+                0
+            };
+            let earliest = parent.finish_us.checked_add(xfer).ok_or_else(|| {
+                SchedulerError::Internal(format!(
+                    "precedence timestamp overflow on '{parent_id}' -> '{child_id}'"
+                ))
+            })?;
+            if child.start_us < earliest {
+                return Err(SchedulerError::Internal(format!(
+                    "precedence violated: '{child_id}' starts at {} before '{parent_id}' ready at {}",
+                    child.start_us, earliest
+                )));
+            }
+        }
+    }
+
+    for (dev_id, mut list) in by_device {
+        list.sort_by(|a, b| {
+            (a.start_us, a.finish_us, &a.task_id).cmp(&(b.start_us, b.finish_us, &b.task_id))
+        });
+        for pair in list.windows(2) {
+            if pair[0].finish_us > pair[1].start_us {
+                return Err(SchedulerError::Internal(format!(
+                    "overlap on device '{dev_id}': '{}' [{}, {}) vs '{}' [{}, {})",
+                    pair[0].task_id,
+                    pair[0].start_us,
+                    pair[0].finish_us,
+                    pair[1].task_id,
+                    pair[1].start_us,
+                    pair[1].finish_us
+                )));
+            }
+        }
+    }
+
+    if schedule.makespan_us != max_finish {
+        return Err(SchedulerError::Internal(format!(
+            "makespan {} does not match max finish {}",
+            schedule.makespan_us, max_finish
+        )));
     }
     Ok(())
 }
