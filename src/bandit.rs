@@ -5,9 +5,13 @@ use std::collections::BTreeMap;
 use crate::domain::{DeviceId, PolicyParams, SchedulerError};
 
 const MAX_INV_DIAG: f64 = 1e18;
+const MIN_DIAG: f64 = 1e-12;
 const MAX_NORM_SQ: f64 = 1e12;
+const MAX_CTX_NORM: f64 = 1e3;
+const MAX_XAX: f64 = 1e9;
 const MIN_DENOM: f64 = 1e-12;
 const MAX_CTX_VAL: f64 = 1e6;
+const MAX_MODEL_DIM: usize = 128;
 
 /// Builds a bounded context vector from task features and normalized scheduling terms.
 pub fn build_context(
@@ -22,19 +26,40 @@ pub fn build_context(
             "reward_horizon_us must be > 0".to_string(),
         ));
     }
+    let dim = features
+        .len()
+        .checked_add(3)
+        .ok_or_else(|| SchedulerError::InvalidInput("context dimension overflow".to_string()))?;
+    if dim > MAX_MODEL_DIM {
+        return Err(SchedulerError::InvalidInput(format!(
+            "context dimension {dim} exceeds limit {MAX_MODEL_DIM}"
+        )));
+    }
     if features.iter().any(|v| !v.is_finite()) {
         return Err(SchedulerError::InvalidInput(
             "context features contain non-finite value".to_string(),
         ));
     }
     let h = horizon_us as f64;
-    let mut ctx = Vec::with_capacity(features.len() + 3);
+    let mut ctx = Vec::with_capacity(dim);
     for &v in features {
         ctx.push(v.clamp(-MAX_CTX_VAL, MAX_CTX_VAL));
     }
     ctx.push(((pred_us as f64) / h).min(MAX_CTX_VAL));
     ctx.push(((queue_delay_us as f64) / h).min(MAX_CTX_VAL));
     ctx.push(((transfer_us as f64) / h).min(MAX_CTX_VAL));
+    let norm_sq: f64 = ctx.iter().map(|v| v * v).sum();
+    if !norm_sq.is_finite() {
+        return Err(SchedulerError::InvalidInput(
+            "context vector norm overflow".to_string(),
+        ));
+    }
+    if norm_sq > MAX_CTX_NORM * MAX_CTX_NORM {
+        let scale = MAX_CTX_NORM / norm_sq.sqrt();
+        for v in &mut ctx {
+            *v *= scale;
+        }
+    }
     Ok(ctx)
 }
 
@@ -72,6 +97,14 @@ impl LinUcbArm {
                 "linucb context dimension must be > 0".to_string(),
             ));
         }
+        if dim > MAX_MODEL_DIM {
+            return Err(SchedulerError::InvalidInput(format!(
+                "linucb context dimension {dim} exceeds limit {MAX_MODEL_DIM}"
+            )));
+        }
+        let size = dim.checked_mul(dim).ok_or_else(|| {
+            SchedulerError::InvalidInput("linucb matrix size overflow".to_string())
+        })?;
         if !alpha.is_finite() || alpha <= 0.0 {
             return Err(SchedulerError::InvalidInput(
                 "bandit alpha must be finite and > 0".to_string(),
@@ -83,12 +116,12 @@ impl LinUcbArm {
             ));
         }
         let inv_alpha = 1.0 / alpha;
-        if !inv_alpha.is_finite() || inv_alpha > MAX_INV_DIAG {
+        if !inv_alpha.is_finite() || inv_alpha <= MIN_DIAG || inv_alpha > MAX_INV_DIAG {
             return Err(SchedulerError::InvalidInput(
                 "bandit initial inverse exceeds numerical bounds".to_string(),
             ));
         }
-        let mut a_inv = vec![0.0; dim * dim];
+        let mut a_inv = vec![0.0; size];
         for i in 0..dim {
             a_inv[i * dim + i] = inv_alpha;
         }
@@ -184,7 +217,12 @@ impl LinUcbArm {
         }
         let xax: f64 = ctx.iter().zip(v.iter()).map(|(x, vi)| x * vi).sum();
         let denom = 1.0 + xax;
-        if !denom.is_finite() || denom <= MIN_DENOM || !v.iter().all(|x| x.is_finite()) {
+        if !xax.is_finite()
+            || !(0.0..=MAX_XAX).contains(&xax)
+            || !denom.is_finite()
+            || denom <= MIN_DENOM
+            || !v.iter().all(|x| x.is_finite())
+        {
             self.rejected += 1;
             return Ok(false);
         }
@@ -198,17 +236,12 @@ impl LinUcbArm {
                     self.rejected += 1;
                     return Ok(false);
                 }
-                if i == j && updated < -1e-9 {
+                if i == j && updated <= MIN_DIAG {
                     self.rejected += 1;
                     return Ok(false);
                 }
-                let val = if i == j && updated < 0.0 {
-                    0.0
-                } else {
-                    updated
-                };
-                next_inv[i * d + j] = val;
-                next_inv[j * d + i] = val;
+                next_inv[i * d + j] = updated;
+                next_inv[j * d + i] = updated;
             }
         }
         let next_b: Vec<f64> = self
@@ -241,7 +274,9 @@ pub struct LinUcbPolicy {
 
 impl LinUcbPolicy {
     pub fn new(feature_dim: usize, params: &PolicyParams) -> Result<Self, SchedulerError> {
-        let dim = feature_dim + 3;
+        let dim = feature_dim.checked_add(3).ok_or_else(|| {
+            SchedulerError::InvalidInput("linucb context dimension overflow".to_string())
+        })?;
         let _ = LinUcbArm::new(dim, params.bandit_alpha, params.bandit_beta)?;
         if params.reward_horizon_us == 0 {
             return Err(SchedulerError::InvalidInput(

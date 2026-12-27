@@ -8,6 +8,7 @@ const MAX_COV_DIAG: f64 = 1e18;
 const MAX_NORM_SQ: f64 = 1e12;
 const MIN_DENOM: f64 = 1e-12;
 const MAX_PRED_US: f64 = 1e15;
+const MAX_MODEL_DIM: usize = 128;
 
 /// Dense-covariance RLS model maintained for a single device class.
 #[derive(Clone, Debug)]
@@ -23,6 +24,14 @@ pub struct RlsModel {
 impl RlsModel {
     /// Initializes `theta = 0` and `P_0 = (1 / alpha) * I`.
     pub fn new(dim: usize, alpha: f64, lambda: f64) -> Result<Self, SchedulerError> {
+        if dim > MAX_MODEL_DIM {
+            return Err(SchedulerError::InvalidInput(format!(
+                "rls dimension {dim} exceeds limit {MAX_MODEL_DIM}"
+            )));
+        }
+        let size = dim
+            .checked_mul(dim)
+            .ok_or_else(|| SchedulerError::InvalidInput("rls matrix size overflow".to_string()))?;
         if !alpha.is_finite() || alpha <= 0.0 {
             return Err(SchedulerError::InvalidInput(
                 "rls alpha must be finite and > 0".to_string(),
@@ -39,7 +48,7 @@ impl RlsModel {
                 "rls initial covariance exceeds numerical bounds".to_string(),
             ));
         }
-        let mut cov = vec![0.0; dim * dim];
+        let mut cov = vec![0.0; size];
         for i in 0..dim {
             cov[i * dim + i] = inv_alpha;
         }

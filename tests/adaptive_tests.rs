@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use hybrid_ml_scheduler::bandit::{build_context, compute_reward, LinUcbArm};
+use hybrid_ml_scheduler::bandit::{build_context, compute_reward, LinUcbArm, LinUcbPolicy};
 use hybrid_ml_scheduler::domain::{
     Device, DeviceId, DeviceKind, Edge, Observation, PolicyKind, PolicyParams, Task, TaskId,
     Workload,
@@ -158,4 +158,27 @@ fn simulate_delayed_feedback_and_zero_future_leakage() {
     }];
     let warmed = simulate(&wl, PolicyKind::RlsHeft, 7, &params, None, &warmup).unwrap();
     assert_eq!(warmed.metrics.rls_updates, 4);
+}
+
+#[test]
+fn guards_dimension_overflow_cancellation_and_saturated_context() {
+    assert!(RlsModel::new(usize::MAX, 1.0, 0.99).is_err());
+    assert!(LinUcbArm::new(usize::MAX, 1.0, 0.5).is_err());
+    assert!(LinUcbPolicy::new(usize::MAX, &PolicyParams::default()).is_err());
+
+    // Catastrophic Sherman-Morrison cancellation with tiny alpha must be rejected.
+    let tiny_alpha = 2f64.powi(-54);
+    let mut fragile = LinUcbArm::new(1, tiny_alpha, 0.5).unwrap();
+    let prev = fragile.a_inv().to_vec();
+    assert!(!fragile.update(&[1.0], -0.5).unwrap());
+    assert_eq!(fragile.a_inv(), prev.as_slice());
+    assert!(fragile.a_inv()[0] > 0.0);
+
+    // Saturated multi-component context must be scaled into an updateable norm.
+    let sat = build_context(&[1e6, 1e6, -1e6], u64::MAX, u64::MAX, u64::MAX, 1).unwrap();
+    let norm_sq: f64 = sat.iter().map(|v| v * v).sum();
+    assert!(norm_sq <= 1.01e6);
+    let mut arm = LinUcbArm::new(sat.len(), 1.0, 0.5).unwrap();
+    assert!(arm.score(&sat).unwrap().is_finite());
+    assert!(arm.update(&sat, -1.0).unwrap());
 }
