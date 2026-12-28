@@ -4,6 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+/// Maximum byte length allowed for custom `DeviceKind` names.
+pub const MAX_DEVICE_KIND_LEN: usize = 128;
+
+/// Maximum number of warmup observations accepted per request.
+pub const MAX_OBSERVATIONS: usize = 100_000;
+
 /// Hard input and graph bounds enforced before scheduling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -90,12 +96,22 @@ impl FromStr for DeviceKind {
                 "device kind must not be empty".to_string(),
             ));
         }
+        if trimmed.len() > MAX_DEVICE_KIND_LEN {
+            return Err(SchedulerError::InvalidInput(format!(
+                "device kind exceeds max length {MAX_DEVICE_KIND_LEN}"
+            )));
+        }
+        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(SchedulerError::InvalidInput(
+                "device kind must not contain whitespace or control characters".to_string(),
+            ));
+        }
         let lower = trimmed.to_ascii_lowercase();
         match lower.as_str() {
             "cpu" => Ok(Self::Cpu),
             "gpu" => Ok(Self::Gpu),
             "npu" => Ok(Self::Npu),
-            other => Ok(Self::Custom(other.to_string())),
+            _ => Ok(Self::Custom(lower)),
         }
     }
 }
