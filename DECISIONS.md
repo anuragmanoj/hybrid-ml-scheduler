@@ -43,3 +43,10 @@ This log records material technical decisions for `hybrid-ml-scheduler`.
 - Summary: Benchmark the release Rust CLI against an independent pure-Python stdlib HEFT baseline over identical JSON v1 stdin/stdout payloads using `time.perf_counter_ns()`, 3 warmups, alternating execution order, and exact assignment/timestamp parity checks.
 - Rationale: Measures end-to-end boundary overhead alongside scheduling throughput while preventing ordering bias and silent heuristic drift. On Apple M4 Max (`arm64`), clean debug compilation measured `1538.69 ms` and zero parity or schedule violations occurred across sizes `10..2000`.
 - Alternatives considered: In-process microbenchmarks exclude JSON codec and subprocess invocation costs relevant to callers.
+
+## ADR-007: Pre-allocation boundary bounds for v0.2 hardening
+- Status: Accepted
+- Date: 2026-12-28
+- Summary: Enforce `MAX_DEVICE_KIND_LEN = 128` and character checks before allocating in `DeviceKind::from_str`, validate `DeviceKind::Custom` in `validate_devices`, cap warmup observations at `MAX_OBSERVATIONS = 100_000`, enforce `Limits` array/feature counts before element decoding in `decode_request`, and bound `parse_json` with `parse_json_with_limit`.
+- Rationale: Eliminates multi-megabyte double allocations and unbounded warmup/decode work when library entry points are invoked directly on untrusted inputs.
+- Alternatives considered: Relying only on CLI `stdin` caps leaves direct library callers exposed to oversized strings and arrays.
