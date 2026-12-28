@@ -4,8 +4,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::domain::{
-    Assignment, Device, DeviceId, Edge, Limits, Observation, PolicyParams, Schedule,
-    SchedulerError, Task, TaskId, Workload,
+    validate_device_kind_name, Assignment, Device, DeviceId, DeviceKind, Edge, Limits, Observation,
+    PolicyParams, Schedule, SchedulerError, Task, TaskId, Workload, MAX_OBSERVATIONS,
 };
 
 /// Directed task adjacency map storing edge transfer latencies in microseconds.
@@ -117,6 +117,9 @@ pub fn validate_devices(
     let mut map = BTreeMap::new();
     for dev in devices {
         validate_id("device id", dev.id.as_str(), limits)?;
+        if let DeviceKind::Custom(name) = &dev.kind {
+            validate_device_kind_name(name, limits.max_id_len)?;
+        }
         if map.insert(dev.id.clone(), dev.clone()).is_some() {
             return Err(SchedulerError::InvalidInput(format!(
                 "duplicate device id '{}'",
@@ -331,6 +334,12 @@ pub fn validate_observations(
     workload: &Workload,
     limits: &Limits,
 ) -> Result<(), SchedulerError> {
+    if observations.len() > MAX_OBSERVATIONS {
+        return Err(SchedulerError::InvalidInput(format!(
+            "observation count {} exceeds limit {MAX_OBSERVATIONS}",
+            observations.len()
+        )));
+    }
     let devices: BTreeSet<&DeviceId> = workload.devices.iter().map(|d| &d.id).collect();
     let tasks: BTreeSet<&TaskId> = workload.tasks.iter().map(|t| &t.id).collect();
     for obs in observations {

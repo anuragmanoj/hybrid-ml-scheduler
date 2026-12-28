@@ -4,6 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+/// Maximum byte length allowed for custom `DeviceKind` names.
+pub const MAX_DEVICE_KIND_LEN: usize = 128;
+
+/// Maximum number of warmup observations accepted per request.
+pub const MAX_OBSERVATIONS: usize = 100_000;
+
 /// Hard input and graph bounds enforced before scheduling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -80,22 +86,38 @@ impl fmt::Display for DeviceKind {
     }
 }
 
+/// Validates a device kind string against byte length and character rules before allocation.
+pub fn validate_device_kind_name(raw: &str, max_len: usize) -> Result<(), SchedulerError> {
+    let limit = max_len.min(MAX_DEVICE_KIND_LEN);
+    if raw.is_empty() {
+        return Err(SchedulerError::InvalidInput(
+            "device kind must not be empty".to_string(),
+        ));
+    }
+    if raw.len() > limit {
+        return Err(SchedulerError::InvalidInput(format!(
+            "device kind exceeds max length {limit}"
+        )));
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(SchedulerError::InvalidInput(
+            "device kind must not contain whitespace or control characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl FromStr for DeviceKind {
     type Err = SchedulerError;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err(SchedulerError::InvalidInput(
-                "device kind must not be empty".to_string(),
-            ));
-        }
-        let lower = trimmed.to_ascii_lowercase();
+        validate_device_kind_name(raw, MAX_DEVICE_KIND_LEN)?;
+        let lower = raw.to_ascii_lowercase();
         match lower.as_str() {
             "cpu" => Ok(Self::Cpu),
             "gpu" => Ok(Self::Gpu),
             "npu" => Ok(Self::Npu),
-            other => Ok(Self::Custom(other.to_string())),
+            _ => Ok(Self::Custom(lower)),
         }
     }
 }

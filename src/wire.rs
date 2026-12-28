@@ -5,11 +5,13 @@ use std::fmt::Write as _;
 
 use crate::domain::{
     Device, DeviceId, DeviceKind, Edge, Limits, Observation, PolicyKind, PolicyParams, RunMode,
-    SchedulerError, Task, TaskId, Workload,
+    SchedulerError, Task, TaskId, Workload, MAX_OBSERVATIONS,
 };
 use crate::sim::{ActualDurations, SimResult};
 
 const MAX_JSON_DEPTH: usize = 64;
+/// Maximum number of elements allowed in a single JSON array or object during parsing.
+pub const MAX_JSON_CONTAINER_ITEMS: usize = 100_000;
 
 /// Preserves integer precision for `u64` timestamps and byte limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,6 +287,11 @@ impl<'a> Parser<'a> {
             return Ok(JsonValue::Array(items));
         }
         loop {
+            if items.len() >= MAX_JSON_CONTAINER_ITEMS {
+                return Err(self.err(format!(
+                    "JSON array exceeds max element count {MAX_JSON_CONTAINER_ITEMS}"
+                )));
+            }
             items.push(self.parse_value(depth)?);
             self.skip_ws();
             match self.peek() {
@@ -307,6 +314,11 @@ impl<'a> Parser<'a> {
             return Ok(JsonValue::Object(map));
         }
         loop {
+            if map.len() >= MAX_JSON_CONTAINER_ITEMS {
+                return Err(self.err(format!(
+                    "JSON object exceeds max entry count {MAX_JSON_CONTAINER_ITEMS}"
+                )));
+            }
             self.skip_ws();
             if self.peek() != Some(b'"') {
                 return Err(self.err("expected object key string"));
@@ -331,8 +343,15 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parses a single strict RFC 8259 JSON document, rejecting duplicate keys and trailing data.
-pub fn parse_json(input: &str) -> Result<JsonValue, SchedulerError> {
+/// Parses a single strict RFC 8259 JSON document with an explicit byte limit,
+/// rejecting duplicate keys and trailing data.
+pub fn parse_json_with_limit(input: &str, max_bytes: usize) -> Result<JsonValue, SchedulerError> {
+    if input.len() > max_bytes {
+        return Err(SchedulerError::InvalidInput(format!(
+            "input payload {} bytes exceeds limit {max_bytes}",
+            input.len()
+        )));
+    }
     let mut parser = Parser::new(input);
     let value = parser.parse_value(0)?;
     parser.skip_ws();
@@ -340,6 +359,12 @@ pub fn parse_json(input: &str) -> Result<JsonValue, SchedulerError> {
         return Err(parser.err("trailing characters after JSON value"));
     }
     Ok(value)
+}
+
+/// Parses a single strict RFC 8259 JSON document up to the default input byte limit,
+/// rejecting duplicate keys and trailing data.
+pub fn parse_json(input: &str) -> Result<JsonValue, SchedulerError> {
+    parse_json_with_limit(input, Limits::default().max_input_bytes)
 }
 
 /// Escapes a string literal according to RFC 8259.
@@ -524,7 +549,7 @@ fn decode_device(val: &JsonValue) -> Result<Device, SchedulerError> {
     })
 }
 
-fn decode_task(val: &JsonValue) -> Result<Task, SchedulerError> {
+fn decode_task(val: &JsonValue, limits: &Limits) -> Result<Task, SchedulerError> {
     let obj = match val {
         JsonValue::Object(m) => m,
         _ => {
@@ -567,7 +592,15 @@ fn decode_task(val: &JsonValue) -> Result<Task, SchedulerError> {
         };
         est_duration_us.insert(DeviceId(k.clone()), dur);
     }
-    let features = req_arr(obj, "features", "task")?
+    let raw_features = req_arr(obj, "features", "task")?;
+    if raw_features.len() > limits.max_features {
+        return Err(SchedulerError::InvalidInput(format!(
+            "task feature count {} exceeds limit {}",
+            raw_features.len(),
+            limits.max_features
+        )));
+    }
+    let features = raw_features
         .iter()
         .map(|v| match v {
             JsonValue::Number(n) => n.as_f64("features"),
@@ -739,7 +772,7 @@ pub fn decode_request(raw: &str, limits: &Limits) -> Result<ScheduleRequest, Sch
             limits.max_input_bytes
         )));
     }
-    let root = match parse_json(raw)? {
+    let root = match parse_json_with_limit(raw, limits.max_input_bytes)? {
         JsonValue::Object(m) => m,
         _ => {
             return Err(SchedulerError::InvalidInput(
@@ -772,15 +805,39 @@ pub fn decode_request(raw: &str, limits: &Limits) -> Result<ScheduleRequest, Sch
     let mode = req_str(&root, "mode", "request")?.parse::<RunMode>()?;
     let policy = req_str(&root, "policy", "request")?.parse::<PolicyKind>()?;
     let seed = req_u64(&root, "seed", "request")?;
-    let devices = req_arr(&root, "devices", "request")?
+    let raw_devices = req_arr(&root, "devices", "request")?;
+    if raw_devices.len() > limits.max_devices {
+        return Err(SchedulerError::InvalidInput(format!(
+            "device count {} exceeds limit {}",
+            raw_devices.len(),
+            limits.max_devices
+        )));
+    }
+    let devices = raw_devices
         .iter()
         .map(decode_device)
         .collect::<Result<Vec<_>, _>>()?;
-    let tasks = req_arr(&root, "tasks", "request")?
+    let raw_tasks = req_arr(&root, "tasks", "request")?;
+    if raw_tasks.len() > limits.max_tasks {
+        return Err(SchedulerError::InvalidInput(format!(
+            "task count {} exceeds limit {}",
+            raw_tasks.len(),
+            limits.max_tasks
+        )));
+    }
+    let tasks = raw_tasks
         .iter()
-        .map(decode_task)
+        .map(|v| decode_task(v, limits))
         .collect::<Result<Vec<_>, _>>()?;
-    let edges = req_arr(&root, "edges", "request")?
+    let raw_edges = req_arr(&root, "edges", "request")?;
+    if raw_edges.len() > limits.max_edges {
+        return Err(SchedulerError::InvalidInput(format!(
+            "edge count {} exceeds limit {}",
+            raw_edges.len(),
+            limits.max_edges
+        )));
+    }
+    let edges = raw_edges
         .iter()
         .map(decode_edge)
         .collect::<Result<Vec<_>, _>>()?;
@@ -800,10 +857,17 @@ pub fn decode_request(raw: &str, limits: &Limits) -> Result<ScheduleRequest, Sch
         None => None,
     };
     let observations = match root.get("observations") {
-        Some(JsonValue::Array(arr)) => arr
-            .iter()
-            .map(decode_observation)
-            .collect::<Result<Vec<_>, _>>()?,
+        Some(JsonValue::Array(arr)) => {
+            if arr.len() > MAX_OBSERVATIONS {
+                return Err(SchedulerError::InvalidInput(format!(
+                    "observation count {} exceeds limit {MAX_OBSERVATIONS}",
+                    arr.len()
+                )));
+            }
+            arr.iter()
+                .map(decode_observation)
+                .collect::<Result<Vec<_>, _>>()?
+        }
         Some(_) => {
             return Err(SchedulerError::InvalidInput(
                 "observations must be an array".into(),
