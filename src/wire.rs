@@ -10,6 +10,8 @@ use crate::domain::{
 use crate::sim::{ActualDurations, SimResult};
 
 const MAX_JSON_DEPTH: usize = 64;
+/// Maximum number of elements allowed in a single JSON array or object during parsing.
+pub const MAX_JSON_CONTAINER_ITEMS: usize = 100_000;
 
 /// Preserves integer precision for `u64` timestamps and byte limits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,6 +287,11 @@ impl<'a> Parser<'a> {
             return Ok(JsonValue::Array(items));
         }
         loop {
+            if items.len() >= MAX_JSON_CONTAINER_ITEMS {
+                return Err(self.err(format!(
+                    "JSON array exceeds max element count {MAX_JSON_CONTAINER_ITEMS}"
+                )));
+            }
             items.push(self.parse_value(depth)?);
             self.skip_ws();
             match self.peek() {
@@ -307,6 +314,11 @@ impl<'a> Parser<'a> {
             return Ok(JsonValue::Object(map));
         }
         loop {
+            if map.len() >= MAX_JSON_CONTAINER_ITEMS {
+                return Err(self.err(format!(
+                    "JSON object exceeds max entry count {MAX_JSON_CONTAINER_ITEMS}"
+                )));
+            }
             self.skip_ws();
             if self.peek() != Some(b'"') {
                 return Err(self.err("expected object key string"));

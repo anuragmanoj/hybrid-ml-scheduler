@@ -4,8 +4,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::domain::{
-    Assignment, Device, DeviceId, DeviceKind, Edge, Limits, Observation, PolicyParams, Schedule,
-    SchedulerError, Task, TaskId, Workload, MAX_OBSERVATIONS,
+    validate_device_kind_name, Assignment, Device, DeviceId, DeviceKind, Edge, Limits, Observation,
+    PolicyParams, Schedule, SchedulerError, Task, TaskId, Workload, MAX_OBSERVATIONS,
 };
 
 /// Directed task adjacency map storing edge transfer latencies in microseconds.
@@ -118,7 +118,7 @@ pub fn validate_devices(
     for dev in devices {
         validate_id("device id", dev.id.as_str(), limits)?;
         if let DeviceKind::Custom(name) = &dev.kind {
-            validate_id("device kind", name, limits)?;
+            validate_device_kind_name(name, limits.max_id_len)?;
         }
         if map.insert(dev.id.clone(), dev.clone()).is_some() {
             return Err(SchedulerError::InvalidInput(format!(

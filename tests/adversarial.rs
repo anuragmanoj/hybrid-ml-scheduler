@@ -11,7 +11,9 @@ use hybrid_ml_scheduler::domain::{
 use hybrid_ml_scheduler::predict::RlsModel;
 use hybrid_ml_scheduler::sim::simulate;
 use hybrid_ml_scheduler::validate::{validate_devices, validate_observations, validate_workload};
-use hybrid_ml_scheduler::wire::{decode_request, parse_json, parse_json_with_limit};
+use hybrid_ml_scheduler::wire::{
+    decode_request, parse_json, parse_json_with_limit, MAX_JSON_CONTAINER_ITEMS,
+};
 
 fn single_task_workload() -> Workload {
     Workload {
@@ -50,6 +52,10 @@ fn rejects_oversized_and_malformed_custom_device_kind() {
     );
 
     assert!("   ".parse::<DeviceKind>().is_err());
+    assert!(" cpu ".parse::<DeviceKind>().is_err());
+    assert!(format!("{}cpu", " ".repeat(1024))
+        .parse::<DeviceKind>()
+        .is_err());
     assert!("gpu cluster".parse::<DeviceKind>().is_err());
     assert!("gpu\n0".parse::<DeviceKind>().is_err());
     assert!("tpu\0v5".parse::<DeviceKind>().is_err());
@@ -60,8 +66,12 @@ fn rejects_oversized_and_malformed_custom_device_kind() {
         memory_bytes: 1024,
         available_us: 0,
     };
+    let raised_limits = Limits {
+        max_id_len: 256,
+        ..Limits::default()
+    };
     assert_eq!(
-        validate_devices(&[direct_bad], &Limits::default())
+        validate_devices(&[direct_bad], &raised_limits)
             .unwrap_err()
             .exit_code(),
         2
@@ -133,6 +143,17 @@ fn json_parser_and_wire_decoder_reject_hostile_payloads() {
             .exit_code(),
         2
     );
+
+    let mut oversized_array = String::with_capacity((MAX_JSON_CONTAINER_ITEMS + 1) * 2 + 2);
+    oversized_array.push('[');
+    for i in 0..=MAX_JSON_CONTAINER_ITEMS {
+        if i > 0 {
+            oversized_array.push(',');
+        }
+        oversized_array.push('0');
+    }
+    oversized_array.push(']');
+    assert_eq!(parse_json(&oversized_array).unwrap_err().exit_code(), 2);
 
     let hostile_json = [
         "",
